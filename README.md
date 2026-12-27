@@ -2,7 +2,7 @@
 
 An inventory autobattler. You buy salvaged gear, pack it into racks on a 9×7 bench, and your food-animal war frame fights on its own, as a live 3D mech carrying the weapons you packed. The rules follow Backpack Battles closely. The names, art, items and world are this game's own.
 
-**[Play it in the browser](https://willtran87.github.io/project-food-animal-wars/)**
+**[Play it in the browser](https://willtran87.github.io/project-food-animals-wars/)**
 
 The war ended when nobody was left to feed, but the batteries never run out, so the training facility never shut off. It still runs its drills, restocks its hatch, stamps records and posts graduates to a front that no longer replies. Its voice stays cheerful and never admits that anything is wrong. On screen a round is a "drill"; the code still says `round`.
 
@@ -17,11 +17,11 @@ The war ended when nobody was left to feed, but the batteries never run out, so 
 
 ## Play
 
-The [public page](https://willtran87.github.io/project-food-animal-wars/) always has the latest version of `main`. To run it on your own computer:
+The [public page](https://willtran87.github.io/project-food-animals-wars/) always has the latest version of `main`. To run it on your own computer:
 
 ```
-git clone --depth 1 https://github.com/willtran87/project-food-animal-wars.git
-cd project-food-animal-wars
+git clone --depth 1 https://github.com/willtran87/project-food-animals-wars.git
+cd project-food-animals-wars
 npm start
 ```
 
