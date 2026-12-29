@@ -25,10 +25,22 @@ const SAVE = 'ark-pilots.run', PREFS = 'ark-pilots.settings', AWARD = 'ark-pilot
 const asked = new URLSearchParams(location.search);
 const read = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const write = (key, v) => { try { v == null ? localStorage.removeItem(key) : localStorage.setItem(key, JSON.stringify(v)); } catch { /* private mode: play on without saving */ } };
+const readSave = () => R.loadSave(typeof localStorage !== 'undefined' ? localStorage : null, SAVE);
+const readPrefs = () => {
+  const raw = read(PREFS);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  if (typeof raw.volume === 'number' && Number.isFinite(raw.volume)) out.volume = raw.volume;
+  if (typeof raw.music === 'number' && Number.isFinite(raw.music)) out.music = raw.music;
+  if (typeof raw.speed === 'number' && Number.isFinite(raw.speed)) out.speed = raw.speed;
+  if (typeof raw.still === 'boolean') out.still = raw.still;
+  if (typeof raw.seenManual === 'boolean') out.seenManual = raw.seenManual;
+  return out;
+};
 
 const app = {
   run: null, screen: null,
-  settings: { volume: .5, music: .5, speed: 1, still: matchMedia('(prefers-reduced-motion: reduce)').matches, ...read(PREFS) },
+  settings: { volume: .5, music: .5, speed: 1, still: matchMedia('(prefers-reduced-motion: reduce)').matches, ...readPrefs() },
   get className() { return CLASSES[this.run.cls].name; },
   save() { write(SAVE, this.run); },
   saveSettings() { write(PREFS, this.settings); this.calm(); },
@@ -37,7 +49,7 @@ const app = {
 
   go(screen) { this.arrive?.(); this.screen?.unmount(); hideTip(); this.screen = screen; screen.mount(); },
 
-  title(melt) { this.run = null; this.go(new Title(this, read(SAVE), melt)); },
+  title(melt) { this.run = null; this.go(new Title(this, readSave(), melt)); },
   /** How the food wars began. It comes with every load, and again from the settings. curtain: one that hangs already. */
   async story(curtain) {
     if (!curtain && this.screen instanceof Title && !this.settings.still) { curtain = new Curtain('', { falls: true }); await curtain.closed; }
@@ -86,7 +98,7 @@ const app = {
   /** Back to the title. From the shop the pilot hops home. drop: the run is over, and nothing of it is kept. */
   async home(drop) {
     const { screen, settings: { still }, run: { cls } } = this, shop = screen instanceof Bench;
-    const title = () => { if (drop) write(SAVE, null); this.run = null; return new Title(this, read(SAVE), 0, shop && !still ? cls : null); };
+    const title = () => { if (drop) write(SAVE, null); this.run = null; return new Title(this, readSave(), 0, shop && !still ? cls : null); };
     if (still) return this.go(title());
     if (shop) screen.release();
     await this.behind(title, { pilot: shop && (() => [cls, spot(outline(cls)), seat(cls)]) });
@@ -107,14 +119,21 @@ const app = {
   },
   undress() { this.draft?.remove(); this.draft = null; },
   async resume(run) {
-    this.run = run;
-    const off = ['shop', 'fight', 'next'].includes(run.phase) ? R.unload(run) : [];
-    if (off.length) this.save();
-    if (run.phase === 'fight') this.fight();
-    else if (run.phase === 'next') this.next();
-    else if (run.phase === 'shop') await this.enter();
-    else await this.finale();
-    if (off.length) toast(`Mechs now wear two things in hand and two on the back. Moved off the starting rack: ${off.map(i => ITEMS[i.id].name).join(', ')}.`);
+    if (!R.validRun(run)) { write(SAVE, null); return this.title(); }
+    try {
+      this.run = run;
+      const off = ['shop', 'fight', 'next'].includes(run.phase) ? R.unload(run) : [];
+      if (off.length) this.save();
+      if (run.phase === 'fight') this.fight();
+      else if (run.phase === 'next') this.next();
+      else if (run.phase === 'shop') await this.enter();
+      else await this.finale();
+      if (off.length) toast(`Mechs now wear two things in hand and two on the back. Moved off the starting rack: ${off.map(i => ITEMS[i.id].name).join(', ')}.`);
+    } catch (e) {
+      console.warn('Clearing unreadable saved run.', e);
+      write(SAVE, null);
+      this.title();
+    }
   },
 
   /** The seed is fixed by the round, so reloading mid-battle replays the same fight. */
@@ -134,7 +153,7 @@ const app = {
   scout(run = this.run) { theater().then(t => t.prepare(R.buildOf(run), opponent(run))).catch(e => console.warn('The mechs are not ready yet.', e)); },
   /** The same while the title is on, for the saved run or for a pilot who may be chosen. It keeps the graphics card busy for seconds, and in the shop that would show. */
   rehearse(cls) {
-    const saved = read(SAVE), empty = { cls, round: 1, items: [] };
+    const saved = readSave(), empty = { cls, round: 1, items: [] };
     if (saved?.cls === cls && ['shop', 'fight', 'next'].includes(saved.phase)) this.scout(saved);
     else theater().then(t => t.prepare(empty, empty)).catch(e => console.warn('The mechs are not ready yet.', e));
   },
@@ -201,7 +220,7 @@ const broken = (curtain, e) => { curtain.small().textContent = `${e.message}. St
 let ready; // everything that the title and the shop are made of
 /** curtain: the one that shows how far it is. A pilot looks out from behind it as soon as there is one. */
 function fetchAll(curtain) {
-  const watch = curtain?.watch, ids = Object.keys(CLASSES), last = read(SAVE)?.cls, eager = ids.includes(last) ? last : ids[Math.floor(Math.random() * ids.length)];
+  const watch = curtain?.watch, ids = Object.keys(CLASSES), last = readSave()?.cls, eager = ids.includes(last) ? last : ids[Math.floor(Math.random() * ids.length)];
   if (curtain) loadPilot(eager).then(() => curtain.peek(eager)).catch(() => {}); // the curtain does without
   const all = ready = Promise.all([loadArt(watch), loadTitle(watch), document.fonts.load('20px "Jersey 10"'), document.fonts.load('16px "Barlow Semi Condensed"')])
     .then(() => prime(players()))

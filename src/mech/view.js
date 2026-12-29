@@ -7,7 +7,7 @@ import { createView } from './render.js';
 import { FRAMES } from './frames.js';
 
 const V = (...a) => new THREE.Vector3(...a);
-const query = new URLSearchParams(location.search), who = query.get('mech') in FRAMES ? query.get('mech') : 'toast', light = query.has('light');
+const query = new URLSearchParams(location.search), who = Object.hasOwn(FRAMES, query.get('mech')) ? query.get('mech') : 'toast', light = query.has('light');
 const DEMO = { // what the hands hold, and what they hold beside a shield; Toast's detailed model has its cannon built in
   toast: light && { hue: 'hot', open: { shoulderL: 'cannon' }, closed: { shoulderL: 'cannon' } },
   berry: { hue: 'juice', open: { handR: 'blaster', handL: 'bramble' }, closed: { handR: 'blaster' } },
@@ -19,7 +19,7 @@ const DEMO = { // what the hands hold, and what they hold beside a shield; Toast
 }[who]; // gear: these come from the armoury instead of the mech's own file, as all weapons do for the light models
 if (DEMO && light) DEMO.gear = true;
 const model = loadMech(`assets/mechs/${light ? FRAMES[who].file : who}.glb`); // downloads and unpacks while the hangar is built
-const { renderer, scene, camera, composer, resize, warm, upload, progress } = createView();
+const view3d = createView(34, { onRestored: () => { hangar.restore(); resize(); } }), { renderer, scene, camera, composer, resize, warm, upload, progress } = view3d;
 const loaded = progress(() => document.getElementById('boot'));
 document.body.prepend(renderer.domElement);
 performance.mark('start');
@@ -63,7 +63,7 @@ const early = warm();
 early.then(() => performance.mark('hangar shaders'));
 model.then(() => performance.mark('model'));
 const kit = {}, gear = shield => mech.equip(kit, { ...Object.fromEntries(Object.entries(DEMO[shield ? 'closed' : 'open']).map(([slot, id]) => [slot, { id }])), shield: shield ? {} : null });
-if (DEMO) for (const id of new Set(Object.values(DEMO.open))) {
+if (DEMO) for (const id of new Set([...Object.values(DEMO.open), ...Object.values(DEMO.closed)])) {
   const from = DEMO.gear ? await loadMech(`assets/mechs/gear/${id}.glb`) : await model;
   if (DEMO.gear) clad(from, bare(await model));
   (kit[id] = from.getObjectByName(id)).removeFromParent();
@@ -107,8 +107,10 @@ function frame(dt) {
   const a = back.x ** 2 + back.z ** 2, b = 2 * (t.x * back.x + t.z * back.z), c = t.x ** 2 + t.z ** 2 - 23.6 ** 2, D = b * b - 4 * a * c;
   if (D > 0 && a > 0) camera.position.copy(t).addScaledVector(back, Math.min(1, Math.max(.25, (-b + Math.sqrt(D)) / (2 * a))));
   camera.position.add(j); camera.updateMatrixWorld();
-  hangar.reflect(camera);
-  composer.render(dt);
+  if (!view3d.lost) {
+    hangar.reflect(camera);
+    composer.render(dt);
+  }
   camera.position.copy(free);
 }
 const shaders = Promise.all([early, warm()]);

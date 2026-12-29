@@ -1,7 +1,7 @@
 // Two mechs facing each other. It knows how blows look; the fight itself is decided in core/fight.js.
 import * as THREE from 'three';
 import { Hangar } from './hangar.js';
-import { Mech, bare, clad, loadMech } from './mech.js';
+import { Mech, bare, clad, isSharedTexture, loadMech } from './mech.js';
 import { Particles } from './fx.js';
 import { createView } from './render.js';
 import { MODELS } from '../core/arms.js';
@@ -92,17 +92,36 @@ export class Arena {
   }
   /** Weapons and drones that nobody packs any more give their memory back. */
   retire(gear) {
-    const shared = new Set(Object.values(this.metal).flatMap(m => Object.values(m)));
+    const shared = new Set(Object.values(this.metal || {}).flatMap(m => Object.values(m)));
+    const dirty = new Set();
     for (const id in this.kit) if (!gear.includes(id)) {
       this.drones = this.drones.map(l => l.filter(d => d.id !== id || d.leave()));
+      for (const q of this.thrown) if (q.g?.id === id) this.scene.remove(q.p);
+      this.thrown = this.thrown.filter(q => q.g?.id !== id);
+      for (const side of this.crew) for (const m of Object.values(side)) {
+        let dropped = false;
+        for (const [slot, g] of Object.entries(m.gear)) {
+          if (g.id !== id) continue;
+          g.holder.removeFromParent();
+          delete m.gear[slot];
+          dropped = true;
+        }
+        if (dropped) {
+          m.guns = m.guns.filter(g => g.id !== id);
+          m.hands = m.hands.filter(g => g.id !== id);
+          m.wears = null;
+          dirty.add(m);
+        }
+      }
       this.kit[id].traverse(o => {
         if (!o.isMesh) return;
         o.geometry.dispose();
-        for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap']) if (o.material[k] && !shared.has(o.material[k])) o.material[k].dispose();
+        for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap']) if (o.material[k] && !shared.has(o.material[k]) && !isSharedTexture(o.material[k])) o.material[k].dispose();
         for (const side of this.crew) for (const m of Object.values(side)) m.forget(o.material);
       });
       delete this.kit[id]; delete this.files[gearFile(id)];
     }
+    for (const m of dirty) m.gather();
   }
   /** Only the chosen mech of each side is on stage. */
   cast(frames) {
@@ -395,8 +414,10 @@ export class Arena {
     this.shake *= Math.exp(-real * 6);
     if (!this.calm) this.camera.position.add(V(Math.random() - .5, Math.random() - .5, 0).multiplyScalar(this.shake * .3));
     this.camera.lookAt(this.focus); this.camera.rotateZ(this.roll); this.camera.updateMatrixWorld();
-    this.hangar.reflect(this.camera);
-    this.view.composer.render(real);
+    if (!this.view.lost) {
+      this.hangar.reflect(this.camera);
+      this.view.composer.render(real);
+    }
   }
   /** What the bars, buttons and racks leave free, see fill() in framing.js. The battle screen knows. */
   room = { up: 330, down: 370, side: 780, feet: 470 };
@@ -445,4 +466,39 @@ export class Arena {
   }
   /** Where a point in the arena appears, in window pixels. */
   project(p) { const q = p.clone().project(this.camera); return { x: (q.x + 1) / 2 * innerWidth, y: (1 - q.y) / 2 * innerHeight }; }
+
+  /** Rebuild GPU targets after WebGL context restoration. */
+  restore() { this.hangar.restore(); }
+
+  /** Release all GPU resources owned by this arena (weapons, mechs, drones, FX, hangar, and renderer/composer). */
+  dispose(loseContext = false) {
+    for (const list of this.drones) for (const d of list) d.leave();
+    this.drones = [[], []];
+    for (const q of this.thrown) this.scene.remove(q.p);
+    this.thrown = [];
+    this.retire([]);
+    const geos = new Set(), texs = new Set(), mats = new Set();
+    for (const side of this.crew) for (const m of Object.values(side)) {
+      m.model.traverse(o => {
+        if (!o.isMesh) return;
+        if (o.geometry) geos.add(o.geometry);
+        for (const mat of [].concat(o.material || [])) {
+          if (!m.paint) mats.add(mat);
+          for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) {
+            if (mat[k] && !isSharedTexture(mat[k])) texs.add(mat[k]);
+          }
+        }
+      });
+      m.dispose();
+    }
+    for (const group of Object.values(this.metal || {})) for (const t of Object.values(group || {})) if (t && !isSharedTexture(t)) texs.add(t);
+    for (const t of texs) t.dispose?.();
+    for (const mat of mats) mat.dispose?.();
+    for (const g of geos) g.dispose?.();
+    this.crew = [{}, {}]; this.mechs = []; this.files = {}; this.kit = {}; this.metal = null;
+    this.fx?.dispose();
+    this.hangar?.dispose();
+    this.foeGlow?.removeFromParent();
+    this.view?.dispose(loseContext);
+  }
 }

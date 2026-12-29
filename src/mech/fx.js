@@ -33,6 +33,7 @@ export class Particles {
     const rim = new THREE.RingGeometry(.86, .96, 6), pane = new THREE.CircleGeometry(.86, 6), dim = (g, k) => g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(k), 3));
     dim(rim, 1); dim(pane, .13);
     this.panes = pool(mergeGeometries([rim, pane]), Object.assign(this.glow.material.clone(), { vertexColors: true, side: THREE.DoubleSide }), 90);
+    rim.dispose(); pane.dispose();
     this.o = new THREE.Object3D(); this.c = new THREE.Color();
   }
   add(pool, p) { if (pool.list.length >= pool.max) pool.list.shift(); pool.list.push({ t: 0, g: 0, drag: 0, ...p }); }
@@ -104,6 +105,20 @@ export class Particles {
     flames.count = i; flames.instanceMatrix.needsUpdate = flames.instanceColor.needsUpdate = true;
   }
   clear() { this.glow.list = []; this.solid.list = []; this.rings.list = []; this.panes.list = []; }
+
+  dispose() {
+    this.clear();
+    const pools = [this.glow, this.solid, this.flames, this.rings, this.panes];
+    const mats = new Set();
+    for (const m of pools) {
+      if (!m) continue;
+      m.removeFromParent();
+      m.geometry?.dispose();
+      if (m.material) mats.add(m.material);
+      m.dispose?.();
+    }
+    for (const mat of mats) mat.dispose?.();
+  }
 
   tick(dt) {
     const { o, c } = this;
