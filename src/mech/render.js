@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { turn } from './gate.js';
 
-export function createView(fov = 34) {
+export function createView(fov = 34, { onLost, onRestored } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
@@ -17,24 +17,31 @@ export function createView(fov = 34) {
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
   const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), .38, .55, 1.15), output = new OutputPass();
   composer.addPass(new RenderPass(scene, camera)); composer.addPass(bloom); composer.addPass(output);
+  let lost = false, disposed = false, handlers = { onLost, onRestored };
+  const handleLost = e => { e.preventDefault(); lost = true; handlers.onLost?.(e); };
+  const handleRestored = e => { lost = false; handlers.onRestored?.(e); };
+  renderer.domElement.addEventListener('webglcontextlost', handleLost, false);
+  renderer.domElement.addEventListener('webglcontextrestored', handleRestored, false);
   /** Shaders for bloom and tone mapping, built in the background along with the first set. The stand-in shape has no normals, like the real full-screen pass: otherwise three.js would build them all again. */
   function warmPost() {
     Object.assign(output, { _outputColorSpace: renderer.outputColorSpace, _toneMapping: renderer.toneMapping }); // what the pass would set on its first frame
     output.material.defines = { SRGB_TRANSFER: '', ACES_FILMIC_TONE_MAPPING: '' };
-    const quads = mats => { const s = new THREE.Scene(), g = new THREE.PlaneGeometry().deleteAttribute('normal'); for (const m of mats) s.add(new THREE.Mesh(g, m)); return s; };
+    const geos = [];
+    const quads = mats => { const s = new THREE.Scene(), g = new THREE.PlaneGeometry().deleteAttribute('normal'); geos.push(g); for (const m of mats) s.add(new THREE.Mesh(g, m)); return s; };
     renderer.setRenderTarget(composer.renderTarget1);
     const glow = renderer.compileAsync(quads([bloom.materialHighPassFilter, ...bloom.separableBlurMaterials, bloom.compositeMaterial, bloom.blendMaterial]), camera);
     renderer.setRenderTarget(null);
-    return Promise.all([glow, renderer.compileAsync(quads([output.material]), camera)]);
+    return Promise.all([glow, renderer.compileAsync(quads([output.material]), camera)]).finally(() => { for (const g of geos) g.dispose(); });
   }
   /** Makes the reflections of a place. three.js builds the shaders for that at their first use and waits, a third of a second in which the whole page stands still. So they
       are built in the background first. That needs parts of three.js which are not meant for others: if a new version has changed them, only the wait is back. */
   async function reflections() {
     const maps = new THREE.PMREMGenerator(renderer);
+    let target;
     try {
       const cube = maps._cubeMapGenerator, used = new Set();
       maps._setSize(256); maps._getSourceTarget(true);
-      const target = maps._allocateTarget();
+      target = maps._allocateTarget();
       cube.render = (to, lod, material) => used.add(material); // only asks which ones it would use
       maps._applyPMREM(target);
       delete cube.render;
@@ -43,19 +50,24 @@ export function createView(fov = 34) {
       renderer.setRenderTarget(null);
       await Promise.all(built);
       target.dispose();
-    } catch (e) { console.warn('The reflections are built the slow way.', e); renderer.setRenderTarget(null); return new THREE.PMREMGenerator(renderer); }
+    } catch (e) { console.warn('The reflections are built the slow way.', e); renderer.setRenderTarget(null); target?.dispose(); maps.dispose(); return new THREE.PMREMGenerator(renderer); }
     return maps;
   }
   let post; const settled = new WeakSet();
   return {
     renderer, scene, camera, composer, reflections,
+    get lost() { return lost; },
+    get disposed() { return disposed; },
+    onContext(next = {}) { handlers = { ...handlers, ...next }; },
     resize(w = innerWidth, h = innerHeight) {
+      if (disposed || !(w > 0 && h > 0)) return;
       renderer.setSize(w, h); composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(w, h);
       camera.aspect = w / h; camera.updateProjectionMatrix();
     },
     /** Build shaders in the background, for the kind of target the scene is really drawn to, so nothing freezes later. */
     async warm() {
       await turn();
+      if (lost || disposed) return;
       renderer.setRenderTarget(composer.renderTarget1);
       const done = renderer.compileAsync(scene, camera);
       renderer.setRenderTarget(null);
@@ -64,20 +76,21 @@ export function createView(fov = 34) {
     /** The same for the shader that draws the shadow of a skinned model. Its settings are those that three.js gives its own shadow material: no fog, the model's picture, the other side. */
     async warmShadow(model) {
       await turn();
-      const kinds = new Map(), fog = scene.fog, all = new THREE.Group();
+      if (lost || disposed) return;
+      const kinds = new Map(), fog = scene.fog, all = new THREE.Group(), mats = [];
       model.traverse(o => { if (o.isSkinnedMesh) kinds.set(o.material.side + !!o.material.map, o); });
-      for (const o of kinds.values()) { const { side, map } = o.material, m = new THREE.SkinnedMesh(o.geometry, new THREE.MeshDepthMaterial({ map, side: side === THREE.FrontSide ? THREE.BackSide : side === THREE.BackSide ? THREE.FrontSide : side })); m.bind(o.skeleton, o.bindMatrix); all.add(m); }
+      for (const o of kinds.values()) { const { side, map } = o.material, mat = new THREE.MeshDepthMaterial({ map, side: side === THREE.FrontSide ? THREE.BackSide : side === THREE.BackSide ? THREE.FrontSide : side }), m = new THREE.SkinnedMesh(o.geometry, mat); mats.push(mat); m.bind(o.skeleton, o.bindMatrix); all.add(m); }
       scene.fog = null; renderer.setRenderTarget(composer.renderTarget1);
       const done = renderer.compileAsync(all, camera, scene);
       renderer.setRenderTarget(null); scene.fog = fog;
-      await done;
+      try { await done; } finally { for (const m of mats) m.dispose(); }
     },
     /** The graphics card finishes a shader when it is first used, which can take a tenth of a second. Do that one per frame, before a battle needs them all at once. */
     async settle() {
-      for (const p of [...renderer.info.programs]) if (!settled.has(p) && p.isReady()) { await turn(); settled.add(p); const s = performance.now(); p.getUniforms(); if (performance.now() - s > 4) await new Promise(requestAnimationFrame); }
+      for (const p of [...renderer.info.programs]) if (!settled.has(p) && p.isReady()) { await turn(); if (lost || disposed) return; settled.add(p); const s = performance.now(); p.getUniforms(); if (performance.now() - s > 4) await new Promise(requestAnimationFrame); }
     },
     /** Draw the scene where nobody sees it. The graphics card only really finishes a shader when something is drawn with it. */
-    rehearse() { renderer.setRenderTarget(composer.renderTarget1); renderer.render(scene, camera); renderer.setRenderTarget(null); },
+    rehearse() { if (lost || disposed) return; renderer.setRenderTarget(composer.renderTarget1); renderer.render(scene, camera); renderer.setRenderTarget(null); },
     /** Explain a slow first visit in the element that `el()` returns, if it is there yet: the computer has to build each shader once, and then remembers it. Returns a function that stops. */
     progress(el) {
       const start = performance.now(), id = setInterval(() => {
@@ -90,7 +103,18 @@ export function createView(fov = 34) {
     async upload(root) {
       const pictures = new Set();
       root.traverse(o => { if (o.isMesh) for (const k of ['map', 'normalMap', 'roughnessMap']) if (o.material[k]) pictures.add(o.material[k]); });
-      for (const t of pictures) { await turn(); renderer.initTexture(t); await new Promise(requestAnimationFrame); }
+      for (const t of pictures) { await turn(); if (lost || disposed) return; renderer.initTexture(t); await new Promise(requestAnimationFrame); }
+    },
+    dispose(loseContext = false) {
+      if (disposed) return;
+      disposed = true;
+      renderer.domElement.removeEventListener('webglcontextlost', handleLost, false);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleRestored, false);
+      bloom.dispose?.();
+      output.dispose?.();
+      composer.dispose?.();
+      renderer.dispose();
+      if (loseContext) { try { renderer.forceContextLoss(); } catch { /* context already lost */ } }
     },
   };
 }

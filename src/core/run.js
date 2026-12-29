@@ -21,6 +21,45 @@ export const SALVAGE = [.3, .2, .2, .07], SALVAGE_FROM = 4;
 const WRECKED = .2;
 const RARITIES = 'crelg', VERSION = 2;
 
+const PHASES = new Set(['shop', 'fight', 'next', 'won', 'lost', 'done']);
+const validItem = it => !!it && typeof it === 'object' && !Array.isArray(it)
+  && typeof it.id === 'string' && Object.hasOwn(ITEMS, it.id)
+  && Number.isInteger(it.uid) && it.uid >= 1
+  && Number.isFinite(it.x) && Number.isFinite(it.y) && Number.isFinite(it.r)
+  && (it.gl === undefined || (Array.isArray(it.gl) && it.gl.every(g => typeof g === 'string' && Object.hasOwn(ITEMS, g))))
+  && (it.fl === undefined || (Array.isArray(it.fl) && it.fl.every(f => typeof f === 'string' && Object.hasOwn(FLAVOURS, f))));
+const validOffer = o => o === null || (typeof o === 'object' && !Array.isArray(o) && typeof o.id === 'string' && Object.hasOwn(ITEMS, o.id));
+
+/** True when a deserialized save from localStorage has a safe, complete run schema. */
+export function validRun(run) {
+  if (!run || typeof run !== 'object' || Array.isArray(run)) return false;
+  if (typeof run.cls !== 'string' || !Object.hasOwn(CLASSES, run.cls)) return false;
+  if (typeof run.phase !== 'string' || !PHASES.has(run.phase)) return false;
+  if (!Number.isInteger(run.round) || run.round < 1 || run.round > ROUNDS) return false;
+  if (!Number.isFinite(run.seed) || !Number.isFinite(run.rs)) return false;
+  if (!Number.isInteger(run.uid) || run.uid < 0 || !Number.isInteger(run.wins) || run.wins < 0) return false;
+  if (!Number.isInteger(run.lives) || run.lives < 0 || !Number.isFinite(run.scrap) || run.scrap < 0 || !Number.isInteger(run.rerolls) || run.rerolls < 0) return false;
+  if (!Array.isArray(run.items) || !Array.isArray(run.stash) || !Array.isArray(run.shop) || !Array.isArray(run.history)) return false;
+  if (!run.items.every(validItem) || !run.stash.every(validItem) || !run.shop.every(validOffer)) return false;
+  if (run.wait != null && (!Array.isArray(run.wait) || !run.wait.every(validOffer))) return false;
+  if (run.swap != null && (typeof run.swap !== 'object' || Array.isArray(run.swap) || typeof run.swap.id !== 'string' || !Object.hasOwn(ITEMS, run.swap.id) || !Number.isInteger(run.swap.uid))) return false;
+  if (run.news !== undefined && !Array.isArray(run.news)) return false;
+  return true;
+}
+
+/** Read and validate a saved run from storage, clearing corrupt or stale entries safely. */
+export function loadSave(storage, key) {
+  let raw;
+  try { raw = storage?.getItem(key); } catch { return null; }
+  if (raw == null) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (validRun(parsed)) return parsed;
+  } catch { /* fall through to clear corrupt save */ }
+  try { storage?.removeItem(key); } catch { /* ignore */ }
+  return null;
+}
+
 /** A frame core and the starting rack stay with the pilot. */
 export const keeps = it => !!ITEMS[it.id].core || isMain(it);
 const value = it => ITEMS[it.id].cost + (it.worth || 0) + (it.gl || []).reduce((n, g) => n + ITEMS[g].cost, 0);

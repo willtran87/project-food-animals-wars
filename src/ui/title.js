@@ -2,6 +2,7 @@
 import { CLASSES, ITEMS } from '../data/items.js';
 import { FRAME } from '../data/poses.js';
 import { shape } from '../core/grid.js';
+import { validRun } from '../core/run.js';
 import { describe, list } from '../core/text.js';
 import { h, rich, modal, boxOf } from './dom.js';
 import { itemImg, SKINS, tiled } from './art.js';
@@ -49,7 +50,7 @@ export class Title extends Show {
   constructor(app, saved, melt = 0, guest = null) { super(app); this.saved = saved; this.melt = melt; this.guest = guest; }
 
   mount() {
-    const { app, saved, melt } = this, still = app.settings.still, shut = melt || !opened, long = melt ? 5600 : 2600;
+    const { app, melt } = this, saved = validRun(this.saved) ? this.saved : null, still = app.settings.still, shut = melt || !opened, long = melt ? 5600 : 2600;
     this.pups = players().map(id => new Puppet(id));
     this.troupe = new Troupe(this.pups.map(p => p.id));
     this.letters = [...NAME.toLowerCase().replace(' ', '')].map((c, i) => {
@@ -160,7 +161,7 @@ export class Title extends Show {
   }
 
   start(cls) {
-    const { app, saved } = this, seed = parseInt(new URLSearchParams(location.search).get('seed'), 16) || undefined;
+    const { app } = this, saved = validRun(this.saved) ? this.saved : null, seed = parseInt(new URLSearchParams(location.search).get('seed'), 16) || undefined;
     const going = saved && ['shop', 'fight', 'next'].includes(saved.phase);
     this.warm(cls, 950);
     setTimeout(hold(), 950); // first the dialog, then more of the arena

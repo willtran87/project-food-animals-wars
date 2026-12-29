@@ -35,6 +35,7 @@ const noise = (() => {
 })();
 const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
 white.needsUpdate = true;
+export const isSharedTexture = t => t === white || t === noise.value;
 const NOISE = `varying vec3 vObj; uniform highp sampler3D uNoise;
   float n3(vec3 x){ vec3 f = fract(x); return texture(uNoise, (floor(x) + f*f*(3.-2.*f) + .5) / 32.).r; }`;
 const after = (src, chunk, add) => src.replace(`#include <${chunk}>`, `#include <${chunk}>\n${add}`);
@@ -181,6 +182,19 @@ export class Mech {
 
   /** Drop this mech's own copy of a material. */
   forget(src) { const m = this.mats.get(src); this.mats.delete(src); this.lamps = this.lamps.filter(l => l !== m); if (m !== src) m?.dispose(); }
+
+  /** Detach all stand-ins, weapon slots, and cloned materials owned by this mech. */
+  dispose() {
+    dropStandIns(this.stands ?? []);
+    this.stands = [];
+    for (const g of Object.values(this.gear)) g.holder.removeFromParent();
+    this.gear = {}; this.guns = []; this.hands = []; this.wears = null;
+    this.light?.removeFromParent();
+    this.model.removeFromParent();
+    if (this.paint) for (const m of new Set(this.mats.values())) m?.dispose();
+    this.mats.clear();
+    this.lamps = [];
+  }
 
   /** Bolt on what the pack holds. kit: weapon models by item id. slots: see loadout.js. */
   equip(kit, slots) {

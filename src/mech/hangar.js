@@ -26,7 +26,7 @@ export class Hangar {
   /** maps: what reflections() in render.js made. battle: lit for two mechs seen from the side, with dim lamps, so that nothing in the background looks like a shot. */
   constructor(scene, renderer, { place = 'hangar', battle = false, maps = new THREE.PMREMGenerator(renderer) } = {}) {
     this.scene = scene; this.renderer = renderer; this.battle = battle; this.maps = maps;
-    this.t = 0; this.live = []; this.sites = {}; this.tex = puff();
+    this.t = 0; this.live = []; this.sites = {}; this.tex = puff(); this.tracerGeo = new THREE.CylinderGeometry(.09, .16, 3.4, 8);
     this.haze = new Haze(this.tex); scene.add(this.haze.mesh);
     scene.background = new THREE.Color(); scene.fog = new THREE.FogExp2(0, .02); // the same kind of fog everywhere, or every shader would be built again
     this.lights();
@@ -117,7 +117,7 @@ export class Hangar {
     for (let i = 1; i < 6; i++) this.puff(p.clone().addScaledVector(d, i * .62), { color: hot(4, 1.7, .35), size: 1.8 - i * .2, grow: 1.6, life: .1 + i * .02, alpha: .9, add: true });
     for (let i = 0; i < 16; i++) this.puff(p, { color: 0x9a938a, size: .7, grow: 6, life: 1.2 + Math.random() * 1.6, alpha: .2, v: d.clone().multiplyScalar(2 + Math.random() * 9).add(new THREE.Vector3(Math.random() - .5, Math.random() * .8, Math.random() - .5).multiplyScalar(2)) });
     if (!tracer) return;
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(.09, .16, 3.4, 8), new THREE.MeshBasicMaterial({ color: hot(9, 4.4, 1.1), fog: false }));
+    const m = new THREE.Mesh(this.tracerGeo, new THREE.MeshBasicMaterial({ color: hot(9, 4.4, 1.1), fog: false }));
     m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d); m.position.copy(p).addScaledVector(d, 2);
     this.scene.add(m);
     this.live.push({ m, t: 0, life: .5, v: d.clone().multiplyScalar(120) });
@@ -135,5 +135,60 @@ export class Hangar {
       if (e.s) { e.v.multiplyScalar(Math.exp(-dt * 2.4)); o.scale.setScalar(e.size * (1 + e.grow * Math.sqrt(k))); o.material.opacity = e.alpha * (1 - k) ** 1.5; }
       return true;
     });
+  }
+
+  disposeSite(site) {
+    if (!site) return;
+    site.env?.dispose();
+    site.room?.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+    site.room = null;
+    for (const o of site.mirrors ?? []) { o.getRenderTarget?.()?.dispose(); o.dispose?.(); }
+    const geos = new Set(), mats = new Set(), texs = new Set();
+    site.group?.traverse(o => {
+      if (o.geometry) geos.add(o.geometry);
+      for (const m of [].concat(o.material || [])) {
+        mats.add(m);
+        for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap', 'emissiveMap']) {
+          if (m[k] && m[k] !== this.tex) texs.add(m[k]);
+        }
+      }
+    });
+    site.group?.removeFromParent();
+    for (const t of texs) t.dispose?.();
+    for (const m of mats) m.dispose?.();
+    for (const g of geos) g.dispose?.();
+  }
+
+  /** Rebuild PMREM environments and site targets after a WebGL context restore. */
+  restore() {
+    const place = this.place;
+    for (const site of Object.values(this.sites)) this.disposeSite(site);
+    this.sites = {};
+    this.scene.environment = null;
+    this.maps?.dispose();
+    this.maps = new THREE.PMREMGenerator(this.renderer);
+    this.tex.needsUpdate = true;
+    this.place = null;
+    if (place) this.visit(place);
+  }
+
+  dispose() {
+    for (const e of this.live) { const o = e.s || e.m; this.scene.remove(o); o.material?.dispose(); }
+    this.live = [];
+    for (const site of Object.values(this.sites)) this.disposeSite(site);
+    this.sites = {};
+    this.site = null;
+    this.place = null;
+    this.scene.environment = null;
+    this.haze?.dispose();
+    this.tracerGeo?.dispose();
+    this.tex?.dispose();
+    this.maps?.dispose();
+    for (const l of [this.key, ...(this.rim ?? []), this.flash, this.glow, this.sky]) {
+      if (!l) continue;
+      l.shadow?.map?.dispose();
+      l.target?.removeFromParent();
+      l.removeFromParent();
+    }
   }
 }
